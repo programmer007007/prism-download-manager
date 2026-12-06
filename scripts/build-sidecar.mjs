@@ -19,7 +19,9 @@ if (!debug) cargoArgs.push("--release");
 execFileSync("cargo", cargoArgs, { cwd: root, stdio: "inherit" });
 
 const ext = triple.includes("windows") ? ".exe" : "";
-const built = join(root, "target", triple, debug ? "debug" : "release", `prism-native-host${ext}`);
+// Cargo writes into CARGO_TARGET_DIR when it is set (a shared or relocated build folder).
+const targetDir = process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(root, "target");
+const built = join(targetDir, triple, debug ? "debug" : "release", `prism-native-host${ext}`);
 const outDir = join(root, "app", "src-tauri", "binaries");
 mkdirSync(outDir, { recursive: true });
 const out = join(outDir, `prism-native-host-${triple}${ext}`);
