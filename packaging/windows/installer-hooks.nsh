@@ -73,3 +73,28 @@ ShowInstDetails show
     DeleteRegKey HKCU "Software\Prism\Capabilities"
     DeleteRegValue HKCU "Software\RegisteredApplications" "Prism"
 !macroend
+
+; Uninstalling leaves nothing behind. Tauri's "Delete the application data" checkbox only knows
+; the folders named after the bundle id (dev.prism.manager); Prism's own data folder is
+; %APPDATA%\Prism (downloads list, settings, logs, the browser helper's manifests, the yt-dlp /
+; ffmpeg / Deno copies in tools\), and it writes temp files of its own. All of it goes, the
+; same as the bundle-id folders. Never on an update (/UPDATE): an update keeps everything.
+; Downloaded files are the user's and stay where they were saved.
+!macro NSIS_HOOK_POSTUNINSTALL
+  ${If} $UpdateMode <> 1
+    SetShellVarContext current
+    DetailPrint "Removing Prism's data and temporary files..."
+    RmDir /r "$APPDATA\Prism"
+    RmDir /r "$APPDATA\${BUNDLEID}"
+    RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
+    ; Temp files: torrents handed over by the browser, cookie files for yt-dlp (session
+    ; cookies), two-pass encoding logs of "Make smaller".
+    RmDir /r "$TEMP\prism-torrents"
+    Delete "$TEMP\prism-cookies-*.txt"
+    Delete "$TEMP\prism-pass-*"
+    ; The installer's own keys (install folder, language) and Prism's, once empty.
+    DeleteRegKey HKCU "${MANUPRODUCTKEY}"
+    DeleteRegKey /ifempty HKCU "${MANUKEY}"
+    DeleteRegKey /ifempty HKCU "Software\Prism"
+  ${EndIf}
+!macroend
