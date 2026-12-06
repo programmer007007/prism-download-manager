@@ -92,7 +92,30 @@ pub fn context_args(
         a.push("--add-headers".into());
         a.push(format!("{k}:{v}"));
     }
+    if is_youtube(url) && !has_youtube_extractor_args(&opts.extra_ytdlp_args) {
+        // yt-dlp's challenge solver can break on YouTube's "main" player JS (it fails with
+        // "This video is not available"); the TV player JS keeps working. A user's own
+        // `youtube:` extractor args (in `extra_ytdlp_args`) take over instead.
+        a.push("--extractor-args".into());
+        a.push(YOUTUBE_EXTRACTOR_ARGS.into());
+    }
     a
+}
+
+/// Extractor arguments Prism passes on YouTube.
+pub const YOUTUBE_EXTRACTOR_ARGS: &str = "youtube:player_js_variant=tv";
+
+/// The user already set YouTube extractor args (`--extractor-args youtube:...` or
+/// `--extractor-args=youtube:...`), so Prism adds none of its own: yt-dlp keeps only one set.
+fn has_youtube_extractor_args(extra: &[String]) -> bool {
+    extra.iter().enumerate().any(|(i, arg)| {
+        let value = if arg == "--extractor-args" {
+            extra.get(i + 1).map(String::as_str)
+        } else {
+            arg.strip_prefix("--extractor-args=")
+        };
+        value.is_some_and(|v| v.to_ascii_lowercase().starts_with("youtube:"))
+    })
 }
 
 /// Probe-specific arguments (`-J`, flat playlists).
@@ -396,6 +419,34 @@ pub(crate) async fn run_job(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn youtube_gets_the_tv_player_js_unless_the_user_set_youtube_args() {
+        let ctx = RequestContext::default();
+        let tv = |url: &str, opts: &VideoOptions| {
+            context_args(url, &ctx, opts, None)
+                .windows(2)
+                .any(|w| w[0] == "--extractor-args" && w[1] == YOUTUBE_EXTRACTOR_ARGS)
+        };
+        let default = VideoOptions::default();
+        assert!(tv("https://www.youtube.com/watch?v=8BruP77WmMg", &default));
+        assert!(tv("https://youtu.be/8BruP77WmMg", &default));
+        assert!(!tv("https://vimeo.com/1", &default));
+
+        for own in [
+            vec!["--extractor-args".to_string(), "youtube:player_client=web".into()],
+            vec!["--extractor-args=YouTube:lang=de".to_string()],
+        ] {
+            let opts = VideoOptions { extra_ytdlp_args: own, ..VideoOptions::default() };
+            assert!(!tv("https://www.youtube.com/watch?v=x", &opts));
+        }
+        // Another site's extractor args leave Prism's YouTube args in place.
+        let other = VideoOptions {
+            extra_ytdlp_args: vec!["--extractor-args".into(), "vimeo:foo=1".into()],
+            ..VideoOptions::default()
+        };
+        assert!(tv("https://www.youtube.com/watch?v=x", &other));
+    }
 
     #[test]
     fn linkedin_posts_are_read_without_the_session() {
