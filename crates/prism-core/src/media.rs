@@ -413,7 +413,11 @@ impl Core {
                         MediaProblem::Unreadable
                     }));
                 }
-                media::output_path(&input, target.ext(), None)
+                if *target == Target::Av1 {
+                    media::convert::av1_output_path(&input)
+                } else {
+                    media::output_path(&input, target.ext(), None)
+                }
             }
             MediaOp::Shrink {
                 target_bytes,
@@ -514,8 +518,10 @@ impl Core {
 /// for a file's own format, e.g. an MP4 that's already H.264: it's made again).
 fn convertible(info: &MediaInfo, target: Target) -> bool {
     match info.kind {
+        _ if target == Target::Av1 => false,
         MediaKind::Image => target.is_image(),
         MediaKind::Audio => target.is_audio(),
+        MediaKind::Video if target == Target::Av1 => !media::convert::is_av1(info),
         MediaKind::Video => !target.is_image() && (!target.is_audio() || info.has_audio),
         MediaKind::Other => false,
     }

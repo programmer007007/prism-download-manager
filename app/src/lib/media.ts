@@ -6,7 +6,7 @@ import { fileExtension, formatBytes, formatClock } from "./format";
 import { t, tk } from "./i18n";
 
 export type MediaKind = "image" | "audio" | "video" | "other";
-export type MediaTarget = "mp3" | "m4a" | "wav" | "flac" | "ogg" | "jpg" | "png" | "webp" | "mp4" | "webm" | "gif";
+export type MediaTarget = "mp3" | "m4a" | "wav" | "flac" | "ogg" | "jpg" | "png" | "webp" | "mp4" | "webm" | "gif" | "av1";
 export type Quality = "standard" | "high";
 export type MediaProblem =
   | "unreadable"
@@ -139,7 +139,7 @@ export function quickTargets(name: string): MediaTarget[] {
   return list.filter((x) => x !== own).slice(0, 4);
 }
 
-export const TARGET_NAMES: Record<MediaTarget, string> = { mp3: "MP3", m4a: "M4A", wav: "WAV", flac: "FLAC", ogg: "OGG", jpg: "JPG", png: "PNG", webp: "WebP", mp4: "MP4", webm: "WebM", gif: "GIF" };
+export const TARGET_NAMES: Record<MediaTarget, string> = { mp3: "MP3", m4a: "M4A", wav: "WAV", flac: "FLAC", ogg: "OGG", jpg: "JPG", png: "PNG", webp: "WebP", mp4: "MP4", webm: "WebM", gif: "GIF", av1: "AV1" };
 
 /** A short line under a format: what it's good for (no codec names). */
 export function targetHint(target: MediaTarget, from: MediaKind): string {
@@ -166,11 +166,19 @@ export function targetHint(target: MediaTarget, from: MediaKind): string {
       return t("For the web");
     case "gif":
       return t("Short clips, no sound");
+    case "av1":
+      // "Compress to AV1" has its own menu entry; it isn't offered in the Tools window's list.
+      return "";
   }
 }
 
 /** Lossy formats, where Standard / High quality makes a difference. */
-export const LOSSY: MediaTarget[] = ["mp3", "m4a", "ogg", "jpg", "webp", "mp4", "webm", "gif"];
+export const LOSSY: MediaTarget[] = ["mp3", "m4a", "ogg", "jpg", "webp", "mp4", "webm", "gif", "av1"];
+
+/** "Compress to AV1" applies: a video not compressed already (its name ends in `_av1`). */
+export function canCompressAv1(name: string): boolean {
+  return kindByName(name) === "video" && !/_av1$/i.test(baseName(name).replace(/\.[^.]+$/, ""));
+}
 
 export const GIF_MAX_SECONDS = 60;
 

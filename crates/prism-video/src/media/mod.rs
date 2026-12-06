@@ -69,6 +69,11 @@ pub(crate) fn has_encoder(list: &str, name: &str) -> bool {
 /// some (Homebrew's has no libwebp or libvorbis); Prism's own builds have them all. OGG always
 /// works: ffmpeg's own Vorbis encoder stands in for libvorbis.
 pub fn can_make(target: Target, encoders: &str) -> bool {
+    if target == Target::Av1 {
+        return convert::AV1_ENCODERS
+            .iter()
+            .any(|e| has_encoder(encoders, e));
+    }
     let need: &[&str] = match target {
         Target::Mp3 => &["libmp3lame"],
         Target::Webp => &["libwebp"],
@@ -486,6 +491,9 @@ mod tests {
             !can_make(Target::Webm, " V....D libvpx-vp9  VP9\n"),
             "WebM needs Opus too"
         );
+        assert!(!can_make(Target::Av1, brew), "no AV1 encoder");
+        assert!(can_make(Target::Av1, " V..... av1_qsv   AV1 (Intel Quick Sync)\n"));
+        assert!(can_make(Target::Av1, " V....D libsvtav1  SVT-AV1\n"));
     }
 
     #[test]

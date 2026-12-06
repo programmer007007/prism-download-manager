@@ -371,6 +371,40 @@ async fn makes_files_smaller_than_the_limit() {
 }
 
 #[tokio::test]
+async fn compresses_a_video_to_av1() {
+    let Some((svc, dir, work)) = setup() else {
+        return;
+    };
+    let w = work.path();
+    let clip = w.join("clip.mp4");
+    make_video(&dir, &clip, "3", "640x360", "2M");
+    let before = std::fs::read(&clip).unwrap();
+    let info = svc.media_inspect(&clip).await.unwrap();
+    let out = convert::av1_output_path(&clip);
+    assert_eq!(out, w.join("clip_av1.mp4"));
+    let made = svc
+        .media_convert(
+            &info,
+            Target::Av1,
+            Quality::Standard,
+            &out,
+            &|_| {},
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(made, out);
+    assert_eq!(
+        probe(&dir, &made, "v"),
+        ("av1".to_string(), "mov,mp4,m4a,3gp,3g2,mj2".to_string())
+    );
+    assert_eq!(probe(&dir, &made, "a").0, "aac", "the sound is copied");
+    // The original stays; nothing temporary is left.
+    assert_eq!(std::fs::read(&clip).unwrap(), before);
+    no_temp_files(w);
+}
+
+#[tokio::test]
 async fn stopping_leaves_nothing_behind() {
     let Some((svc, dir, work)) = setup() else {
         return;

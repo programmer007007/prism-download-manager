@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describe as describeFile, kindByName, type MediaFile, planSummary, planWarning, presetFileLabel, presetLabel, quickTargets } from "./media";
+import { canCompressAv1, describe as describeFile, kindByName, type MediaFile, planSummary, planWarning, presetFileLabel, presetLabel, quickTargets } from "./media";
 import { hexEncode, parseRoute } from "./route";
 
 const video: MediaFile = {
@@ -54,5 +54,15 @@ describe("tools", () => {
     expect(planWarning(video, plan, 20_000_000)).toBe("9:56 of video is a lot for 20 MB: expect a blurry picture.");
     expect(planWarning(video, { ...plan, grade: "good" }, 20_000_000)).toBe("");
     expect(planWarning(video, { verdict: "tooLong", ext: "mp4" }, 10_000_000)).toMatch(/^9:56 of video won’t fit into 10 MB/);
+  });
+});
+
+describe("Compress to AV1", () => {
+  it("is offered for videos not compressed already", () => {
+    expect(canCompressAv1("clip.mp4")).toBe(true);
+    expect(canCompressAv1("C:\d\My clip.mkv")).toBe(true);
+    expect(canCompressAv1("clip_av1.mp4")).toBe(false);
+    expect(canCompressAv1("song.mp3")).toBe(false);
+    expect(canCompressAv1("photo.jpg")).toBe(false);
   });
 });

@@ -27,6 +27,9 @@ pub enum Target {
     Mp4,
     Webm,
     Gif,
+    /// "Compress to AV1": the same video in AV1 (an MP4 named `<name>_av1.mp4`), the sound kept
+    /// as it is where an MP4 can hold it. Not one of the usual "Convert to" formats.
+    Av1,
 }
 
 impl Target {
@@ -43,6 +46,7 @@ impl Target {
             Target::Mp4 => "mp4",
             Target::Webm => "webm",
             Target::Gif => "gif",
+            Target::Av1 => "mp4",
         }
     }
 
@@ -74,6 +78,97 @@ impl Target {
     pub fn is_image(self) -> bool {
         matches!(self, Target::Jpg | Target::Png | Target::Webp)
     }
+}
+
+/// AV1 encoders, tried in this order: the graphics chip's first (Intel Quick Sync, NVIDIA, AMD),
+/// then software ones. A listed hardware encoder can still fail to open (no such chip, an old
+/// driver); the next one is tried then.
+pub const AV1_ENCODERS: &[&str] = &["av1_qsv", "av1_nvenc", "av1_amf", "libsvtav1", "libaom-av1"];
+
+/// Where "Compress to AV1" writes: `clip.mkv` → `clip_av1.mp4`, next to the original.
+pub fn av1_output_path(input: &Path) -> std::path::PathBuf {
+    let stem = input
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    input.with_file_name(format!("{stem}_av1.mp4"))
+}
+
+/// The video stream is AV1 already: compressing it again only loses quality.
+pub fn is_av1(info: &MediaInfo) -> bool {
+    info.video_codec.as_deref() == Some("av1")
+}
+
+/// Encoder arguments for AV1. `av1_qsv` is `-preset medium -global_quality 28` (24 for High).
+fn av1_encoder_args(encoder: &str, high: bool) -> Vec<String> {
+    let q = |standard: &str, better: &str| s(if high { better } else { standard });
+    let mut a = vec![s("-c:v"), s(encoder)];
+    match encoder {
+        "av1_qsv" => a.extend([s("-preset"), s("medium"), s("-global_quality"), q("28", "24")]),
+        "av1_nvenc" => a.extend([
+            s("-preset"),
+            s("p5"),
+            s("-rc"),
+            s("vbr"),
+            s("-cq"),
+            q("32", "28"),
+            s("-b:v"),
+            s("0"),
+        ]),
+        "av1_amf" => a.extend([
+            s("-quality"),
+            s("balanced"),
+            s("-rc"),
+            s("cqp"),
+            s("-qp_i"),
+            q("32", "28"),
+            s("-qp_p"),
+            q("32", "28"),
+        ]),
+        "libsvtav1" => a.extend([
+            s("-preset"),
+            s("8"),
+            s("-crf"),
+            q("32", "28"),
+            s("-pix_fmt"),
+            s("yuv420p"),
+        ]),
+        _ => a.extend([
+            s("-cpu-used"),
+            s("6"),
+            s("-row-mt"),
+            s("1"),
+            s("-crf"),
+            q("32", "28"),
+            s("-b:v"),
+            s("0"),
+            s("-pix_fmt"),
+            s("yuv420p"),
+        ]),
+    }
+    a
+}
+
+/// ffmpeg's arguments for "Compress to AV1" with `encoder`, writing `out`. Pure.
+pub fn av1_args(info: &MediaInfo, encoder: &str, quality: Quality, out: &Path) -> Vec<String> {
+    let mut a = base_args();
+    a.extend([s("-i"), path_arg(&info.path)]);
+    a.extend([s("-map"), s("0:v:0"), s("-map"), s("0:a:0?")]);
+    a.extend(av1_encoder_args(encoder, quality == Quality::High));
+    // The sound is copied (as `-c:a copy`) when an MP4 can hold it, else made AAC.
+    let copy = info
+        .audio_codec
+        .as_deref()
+        .is_none_or(|c| matches!(c, "aac" | "mp3" | "opus" | "ac3" | "eac3" | "flac" | "alac"));
+    if copy {
+        a.extend([s("-c:a"), s("copy")]);
+    } else {
+        a.extend([s("-c:a"), s("aac"), s("-b:a"), s("192k")]);
+    }
+    a.extend(mov_flags());
+    a.extend([s("-f"), s("mp4"), s("-sn"), s("-dn")]);
+    a.push(path_arg(out));
+    a
 }
 
 /// GIFs are for short clips: longer videos aren't offered as one.
@@ -157,6 +252,9 @@ pub fn convert_args(
     quality: Quality,
     out: &Path,
 ) -> Result<Vec<String>> {
+    if target == Target::Av1 {
+        return Ok(av1_args(info, AV1_ENCODERS[0], quality, out));
+    }
     let high = quality == Quality::High;
     let mut a = base_args();
     a.extend([s("-i"), path_arg(&info.path)]);
@@ -358,6 +456,9 @@ pub(crate) async fn convert(
     cancel: &CancellationToken,
 ) -> Result<std::path::PathBuf> {
     let tmp = temp_output(out);
+    if target == Target::Av1 {
+        return convert_av1(ffmpeg, info, quality, out, &tmp, progress, cancel).await;
+    }
     let mut args = convert_args(info, target, quality, &tmp)?;
     if target == Target::Ogg
         && super::encoders(ffmpeg)
@@ -380,6 +481,48 @@ pub(crate) async fn convert(
             Err(e)
         }
     }
+}
+
+/// "Compress to AV1": each AV1 encoder this ffmpeg has, in [`AV1_ENCODERS`] order, until one works.
+async fn convert_av1(
+    ffmpeg: &Path,
+    info: &MediaInfo,
+    quality: Quality,
+    out: &Path,
+    tmp: &Path,
+    progress: ProgressFn<'_>,
+    cancel: &CancellationToken,
+) -> Result<std::path::PathBuf> {
+    if info.kind != MediaKind::Video {
+        return Err(VideoError::Media(MediaProblem::Unreadable));
+    }
+    let list = super::encoders(ffmpeg).await;
+    let usable: Vec<&str> = AV1_ENCODERS
+        .iter()
+        .copied()
+        .filter(|e| list.as_deref().is_none_or(|l| super::has_encoder(l, e)))
+        .collect();
+    if usable.is_empty() {
+        return Err(VideoError::Media(MediaProblem::Converter));
+    }
+    let mut last = None;
+    for encoder in usable {
+        let args = av1_args(info, encoder, quality, tmp);
+        match run_mapped(ffmpeg, &args, info.duration, (0.0, 1.0), false, progress, cancel).await {
+            Ok(()) if tmp.is_file() => return finish_output(tmp, out),
+            Ok(()) => last = Some(super::ffmpeg_failed("ffmpeg wrote no file")),
+            Err(VideoError::Cancelled) => {
+                discard(tmp).await;
+                return Err(VideoError::Cancelled);
+            }
+            Err(e) => {
+                tracing::warn!("AV1 with {encoder} failed, trying the next encoder: {e}");
+                last = Some(e);
+            }
+        }
+        discard(tmp).await;
+    }
+    Err(last.unwrap_or_else(|| super::ffmpeg_failed("no AV1 encoder worked")))
 }
 
 /// An ffmpeg without libvorbis (Homebrew's, since 2026) still has its own Vorbis encoder: marked
@@ -434,6 +577,40 @@ mod tests {
     fn has(a: &[String], pair: &[&str]) -> bool {
         a.windows(pair.len())
             .any(|w| w.iter().zip(pair).all(|(x, y)| x == y))
+    }
+
+    #[test]
+    fn av1_compress_matches_the_qsv_command_and_keeps_the_sound() {
+        let out = Path::new("/d/in_av1.prismtmp.mp4");
+        let a = convert_args(&video("h264", Some("aac")), Target::Av1, Quality::Standard, out)
+            .unwrap();
+        // `ffmpeg -i in -c:v av1_qsv -preset medium -global_quality 28 -c:a copy out`
+        assert!(has(&a, &["-c:v", "av1_qsv", "-preset", "medium", "-global_quality", "28"]));
+        assert!(has(&a, &["-c:a", "copy"]));
+        assert!(has(&a, &["-f", "mp4"]));
+        assert_eq!(a.last().map(String::as_str), Some("/d/in_av1.prismtmp.mp4"));
+
+        let high = av1_args(&video("h264", Some("aac")), "av1_qsv", Quality::High, out);
+        assert!(has(&high, &["-global_quality", "24"]));
+        // Sound an MP4 can't hold becomes AAC; a silent video maps none.
+        let vorbis = av1_args(&video("vp8", Some("vorbis")), "av1_qsv", Quality::Standard, out);
+        assert!(has(&vorbis, &["-c:a", "aac", "-b:a", "192k"]));
+        let silent = av1_args(&video("h264", None), "libsvtav1", Quality::Standard, out);
+        assert!(has(&silent, &["-c:v", "libsvtav1", "-preset", "8", "-crf", "32"]));
+        assert!(has(&silent, &["-map", "0:a:0?"]));
+    }
+
+    #[test]
+    fn av1_output_is_named_with_the_av1_suffix() {
+        assert_eq!(
+            av1_output_path(Path::new("/d/My clip.mkv")),
+            PathBuf::from("/d/My clip_av1.mp4")
+        );
+        assert_eq!(Target::Av1.ext(), "mp4");
+        assert!(is_av1(&video("av1", Some("opus"))));
+        assert!(!is_av1(&video("h264", Some("aac"))));
+        // Not one of the "Convert to" formats.
+        assert!(!targets_for(&video("h264", Some("aac"))).contains(&Target::Av1));
     }
 
     #[test]

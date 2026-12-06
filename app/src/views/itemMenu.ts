@@ -3,7 +3,7 @@
 import { actions } from "../lib/actions";
 import { api } from "../lib/api";
 import { t } from "../lib/i18n";
-import { GIF_MAX_SECONDS, PRESETS, presetLabel, quickTargets, TARGET_NAMES } from "../lib/media";
+import { canCompressAv1, GIF_MAX_SECONDS, PRESETS, presetLabel, quickTargets, TARGET_NAMES } from "../lib/media";
 import { canPause, canResume, displayName } from "../lib/present";
 import { useApp } from "../lib/store";
 import { mediaPath, openTools, quickConvert } from "../lib/tools";
@@ -65,6 +65,8 @@ export function itemMenu(ids: string[]): MenuEntry[] {
               { label: t("Custom size…"), onSelect: () => openTools({ tab: "shrink", paths: [media], preset: "custom" }) },
             ],
           },
+          // A video re-encoded as AV1 next to the original (`<name>_av1.mp4`).
+          ...(canCompressAv1(one.fileName) ? [{ label: t("Compress to AV1"), icon: "shrink" as const, onSelect: () => void quickConvert(one, "av1") }] : []),
         ]
       : [];
 
